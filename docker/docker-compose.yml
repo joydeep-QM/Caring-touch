@@ -1,0 +1,134 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: caringtouch-postgres
+    environment:
+      POSTGRES_DB: caringtouch
+      POSTGRES_USER: caringtouch
+      POSTGRES_PASSWORD: caringtouch
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U caringtouch"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - caringtouch-network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: caringtouch-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - caringtouch-network
+
+  # MinIO Object Storage (S3-compatible)
+  minio:
+    image: minio/minio:latest
+    container_name: caringtouch-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - caringtouch-network
+
+  # API Server
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: caringtouch-api
+    command: /app/api
+    environment:
+      PORT: 8080
+      ENV: development
+      LOG_LEVEL: debug
+      DATABASE_URL: postgres://caringtouch:caringtouch@postgres:5432/caringtouch?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: dev-secret-key-change-in-production
+      STORAGE_ENDPOINT: minio:9000
+      STORAGE_ACCESS_KEY: minioadmin
+      STORAGE_SECRET_KEY: minioadmin
+      STORAGE_USE_SSL: false
+      STORAGE_BUCKET_NAME: caringtouch
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - caringtouch-network
+    restart: unless-stopped
+
+  # Background Worker
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: caringtouch-worker
+    command: /app/worker
+    environment:
+      ENV: development
+      LOG_LEVEL: debug
+      DATABASE_URL: postgres://caringtouch:caringtouch@postgres:5432/caringtouch?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      ASYNQ_CONCURRENCY: 10
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - caringtouch-network
+    restart: unless-stopped
+
+  # Adminer (Database Management UI)
+  adminer:
+    image: adminer:latest
+    container_name: caringtouch-adminer
+    ports:
+      - "8081:8080"
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    depends_on:
+      - postgres
+    networks:
+      - caringtouch-network
+
+networks:
+  caringtouch-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
